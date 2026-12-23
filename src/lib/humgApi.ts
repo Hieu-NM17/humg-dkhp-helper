@@ -9,6 +9,8 @@ import type {
 } from '../types/dkmh';
 import { generateUaHeader } from './uaHeader';
 import { executeDemoRegistration, getDemoPortalData, hydrateSection } from './mockData';
+import { interpretSubmitResponse } from './portalClient';
+import { loadCatalogCache, saveCatalogCache } from './scheduleStore';
 
 const HUMG_ORIGIN = 'https://daotaodaihoc.humg.edu.vn';
 
@@ -258,28 +260,32 @@ export async function fetchPortalDkmhData(forceDemo = false): Promise<DkmhPortal
     );
   }
 
-  const [dieuKienRes, nhomToRes, kqRes] = await Promise.all([
+  type NhomToResponse = {
+    code: number;
+    message?: string;
+    data?: {
+      hoc_ky_dang_ky?: string;
+      ghi_chu_dkmh?: string;
+      trong_thoi_gian_dang_ky?: boolean;
+      dien_giai_enable_chung?: string;
+      ds_nhom_to?: RawToHoc[];
+      ds_mon_hoc?: LookupItem[];
+      ds_khoa?: LookupItem[];
+      ds_lop?: LookupItem[];
+    };
+  };
+
+  const [dieuKienRes, nhomToOutcome, kqRes] = await Promise.all([
     portalPost<DieuKienLoc[]>('dkmh/w-locdsdieukienloc', '').catch(() => [] as DieuKienLoc[]),
-    portalPost<{
-      code: number;
-      message?: string;
-      data?: {
-        hoc_ky_dang_ky?: string;
-        ghi_chu_dkmh?: string;
-        trong_thoi_gian_dang_ky?: boolean;
-        dien_giai_enable_chung?: string;
-        ds_nhom_to?: RawToHoc[];
-        ds_mon_hoc?: LookupItem[];
-        ds_khoa?: LookupItem[];
-        ds_lop?: LookupItem[];
-      };
-    }>('dkmh/w-locdsnhomto', {
+    portalPost<NhomToResponse>('dkmh/w-locdsnhomto', {
       is_CVHT: false,
       additional: {
         paging: { limit: 99999, page: 1 },
         ordering: [{ name: '', order_type: '' }],
       },
-    }),
+    })
+      .then((res) => ({ res, err: null as unknown }))
+      .catch((err: unknown) => ({ res: null as NhomToResponse | null, err })),
     portalPost<{
       code: number;
       message?: string;
@@ -290,32 +296,88 @@ export async function fetchPortalDkmhData(forceDemo = false): Promise<DkmhPortal
     }>('dkmh/w-locdskqdkmhsinhvien', {
       is_CVHT: false,
       is_Clear: false,
-    }),
+    }).catch(() => null),
   ]);
 
-  if (nhomToRes?.code !== 200 || !nhomToRes.data) {
-    throw new HumgApiError(
-      nhomToRes?.message || 'Không thể tải danh sách học phần (có thể đang ngoài thời gian đăng ký).'
-    );
+  const nhomToRes = nhomToOutcome.res;
+  if (nhomToOutcome.err instanceof HumgApiError && nhomToOutcome.err.status === 401) {
+    throw nhomToOutcome.err;
   }
 
+  const userInfo = getSessionUserInfo();
+  const scopeKey = userInfo?.userName || 'live';
+  const nhomData = nhomToRes?.code === 200 ? nhomToRes.data : undefined;
+  const liveRawSections = nhomData?.ds_nhom_to || [];
+
   const subjectNames: Record<string, string> = {};
-  for (const m of nhomToRes.data.ds_mon_hoc || []) {
+  for (const m of nhomData?.ds_mon_hoc || []) {
     subjectNames[m.ma] = m.ten;
   }
 
-  const sections: CourseSection[] = (nhomToRes.data.ds_nhom_to || []).map((raw) =>
-    hydrateSection(raw, subjectNames)
-  );
-  const sectionById = new Map(sections.map((s) => [s.id_to_hoc, s]));
+  let catalogSource: DkmhPortalData['catalogSource'] = 'live';
+  let catalogCachedAt: number | undefined;
+  let rawSections: RawToHoc[] = liveRawSections;
+  let hocKyLabel = nhomData?.hoc_ky_dang_ky || '';
+  const portalClosedMessage =
+    liveRawSections.length === 0
+      ? nhomData?.dien_giai_enable_chung ||
+        nhomToRes?.message ||
+        (nhomToOutcome.err instanceof Error ? nhomToOutcome.err.message : '') ||
+        'Cổng đăng ký hiện không trả về danh sách học phần (ngoài thời gian đăng ký).'
+      : undefined;
 
-  const rawKqList = (kqRes?.data?.ds_kqdkmh || []).filter(
+  if (liveRawSections.length > 0) {
+    // Cache the catalog so the student can keep planning after the portal closes (22h00 -> 06h00, between rounds)
+    void saveCatalogCache(scopeKey, {
+      hocKy: hocKyLabel,
+      sections: liveRawSections,
+      subjectNames,
+    });
+  } else {
+    const cache = await loadCatalogCache(scopeKey).catch(() => null);
+    if (cache && cache.sections.length > 0) {
+      catalogSource = 'cache';
+      catalogCachedAt = cache.cachedAt;
+      rawSections = cache.sections;
+      Object.assign(subjectNames, cache.subjectNames || {}, { ...subjectNames });
+      hocKyLabel = hocKyLabel || cache.hocKy;
+    } else {
+      catalogSource = 'registered_only';
+      rawSections = [];
+    }
+  }
+
+  // Registered results (pre-assigned by the school). Fallback: the semester timetable API.
+  let rawKqList = (kqRes?.data?.ds_kqdkmh || []).filter(
     (item) => item.ngay_dang_ky && item.to_hoc?.id_to_hoc
   );
+  if (rawKqList.length === 0 && liveRawSections.length === 0) {
+    rawKqList = await fetchRegisteredFromTimetable().catch(() => []);
+  }
+
+  if (liveRawSections.length === 0 && rawSections.length === 0 && rawKqList.length === 0) {
+    throw new HumgApiError(
+      portalClosedMessage || 'Không thể tải danh sách học phần (có thể đang ngoài thời gian đăng ký).'
+    );
+  }
+
+  const registeredIds = new Set(rawKqList.map((k) => k.to_hoc.id_to_hoc));
+  const sections: CourseSection[] = rawSections.map((raw) =>
+    hydrateSection(
+      catalogSource === 'live' ? raw : { ...raw, is_dk: registeredIds.has(raw.id_to_hoc) },
+      subjectNames
+    )
+  );
+  const sectionById = new Map(sections.map((s) => [s.id_to_hoc, s]));
 
   const registered: RegisteredCourse[] = rawKqList.map((kq) => {
     const matched = sectionById.get(kq.to_hoc.id_to_hoc);
     const hydrated = matched ?? hydrateSection({ ...kq.to_hoc, is_dk: true }, subjectNames);
+    if (!matched) {
+      // Make sure registered sections are visible on the Live TKB even with a partial catalog
+      sections.push(hydrated);
+      sectionById.set(hydrated.id_to_hoc, hydrated);
+    }
     return {
       id_kqdk: kq.id_kqdk,
       ngay_dang_ky: kq.ngay_dang_ky,
@@ -327,18 +389,85 @@ export async function fetchPortalDkmhData(forceDemo = false): Promise<DkmhPortal
 
   return {
     isDemo: false,
-    hocKyDangKy: (nhomToRes.data.hoc_ky_dang_ky || 'ĐĂNG KÝ HỌC PHẦN HUMG').toUpperCase(),
-    ghiChuDkmh: nhomToRes.data.ghi_chu_dkmh || nhomToRes.data.dien_giai_enable_chung || '',
-    trongThoiGianDangKy: Boolean(nhomToRes.data.trong_thoi_gian_dang_ky),
+    hocKyDangKy: (hocKyLabel || 'ĐĂNG KÝ HỌC PHẦN HUMG').toUpperCase(),
+    ghiChuDkmh: nhomData?.ghi_chu_dkmh || nhomData?.dien_giai_enable_chung || '',
+    trongThoiGianDangKy: liveRawSections.length > 0 && Boolean(nhomData?.trong_thoi_gian_dang_ky),
+    catalogSource,
+    catalogCachedAt,
+    portalClosedMessage,
     soTinChiMin: Number(kqRes?.data?.so_tin_chi_min) || 0,
     sections,
     registered,
     dieuKienLoc: Array.isArray(dieuKienRes) ? dieuKienRes : [],
-    dsKhoa: nhomToRes.data.ds_khoa || [],
-    dsLop: nhomToRes.data.ds_lop || [],
-    userInfo: getSessionUserInfo(),
+    dsKhoa: nhomData?.ds_khoa || [],
+    dsLop: nhomData?.ds_lop || [],
+    userInfo,
     rateLimit: getPortalRateLimit(),
     fetchedAt: Date.now(),
+  };
+}
+
+/**
+ * Fallback when `w-locdskqdkmhsinhvien` returns nothing: rebuild the pre-registered sections from the
+ * semester timetable (`sch/w-locdstkbusertheohocky`), which is independent of the registration window.
+ */
+async function fetchRegisteredFromTimetable(): Promise<RawKqDkmh[]> {
+  const hocKy = await portalPost<number | string>('dkmh/w-getnhhkdangky', '');
+  if (!hocKy) return [];
+  const res = await portalPost<{
+    code: number;
+    data?: {
+      ds_nhom_to?: (RawToHoc & {
+        thu?: number;
+        tbd?: number;
+        so_tiet?: number;
+        phong?: string;
+        gv?: string;
+      })[];
+    };
+  }>('sch/w-locdstkbusertheohocky', {
+    filter: { hoc_ky: Number(hocKy), ten_hoc_ky: '' },
+    additional: { paging: { limit: 100, page: 1 }, ordering: [{ name: null, order_type: null }] },
+  });
+  const rows = res?.data?.ds_nhom_to || [];
+  const byId = new Map<string, { base: RawToHoc; lines: string[] }>();
+  for (const r of rows) {
+    if (!r.id_to_hoc) continue;
+    const thu = Number(r.thu) || 0;
+    const tbd = Number(r.tbd) || 0;
+    const soTiet = Number(r.so_tiet) || 0;
+    const line =
+      thu && tbd && soTiet
+        ? `${thu === 8 ? 'Chủ nhật' : `Thứ ${thu}`},tiết ${tbd}->${tbd + soTiet - 1},Ph ${r.phong || ''},GV ${r.gv || ''},${r.tkb || ''}`
+        : r.tkb || '';
+    const entry = byId.get(r.id_to_hoc) || { base: r, lines: [] };
+    if (line && !entry.lines.includes(line)) entry.lines.push(line);
+    byId.set(r.id_to_hoc, entry);
+  }
+  return Array.from(byId.values()).map(({ base, lines }) => ({
+    id_kqdk: `tkb-${base.id_to_hoc}`,
+    ngay_dang_ky: 'tkb',
+    enable_xoa: true,
+    to_hoc: { ...base, tkb: lines.join('<hr>'), is_dk: true },
+  }));
+}
+
+/** Session snapshot handed to the background worker when the student arms a scheduled plan */
+export function getSessionSnapshotForSchedule(): {
+  currentUserRaw: string;
+  currentUserInfoRaw: string | null;
+  idpc: string | null;
+  nganh: string | null;
+  settingDangNhapRaw: string | null;
+} | null {
+  const currentUserRaw = readRawItem('CURRENT_USER', 'currentUserRaw');
+  if (!currentUserRaw) return null;
+  return {
+    currentUserRaw,
+    currentUserInfoRaw: readRawItem('CURRENT_USER_INFO', 'currentUserInfoRaw'),
+    idpc: readRawItem('idpc', 'idpc'),
+    nganh: readRawItem('nganh', 'nganh'),
+    settingDangNhapRaw: readRawItem('SettingDangNhap', 'settingDangNhapRaw'),
   };
 }
 
@@ -366,52 +495,20 @@ export async function submitCourseRegistration(params: {
 
   const svNganh = Number(readRawItem('nganh', 'nganh') || 1);
   try {
-    const res = await portalPost<{
-      code: number;
-      message?: string;
-      data?: {
-        is_thanh_cong?: boolean;
-        is_choose?: boolean;
-        thong_bao_loi?: string;
-        thong_bao_tien_quyet?: string;
-      };
-    }>('dkmh/w-xulydkmhsinhvien', {
+    const res = await portalPost<unknown>('dkmh/w-xulydkmhsinhvien', {
       filter: {
         id_to_hoc: params.id_to_hoc,
         is_checked: params.is_checked,
         sv_nganh: svNganh,
       },
     });
-
-    if (res?.code !== 200 || !res.data) {
-      return {
-        success: false,
-        message: res?.message || 'Yêu cầu đăng ký không thành công.',
-      };
-    }
-
-    if (res.data.is_choose) {
-      return {
-        success: false,
-        needsChoiceConfirm: true,
-        message:
-          res.message ||
-          res.data.thong_bao_loi ||
-          'Hệ thống trường yêu cầu xác nhận thêm trước khi lưu học phần này.',
-      };
-    }
-
-    if (!res.data.is_thanh_cong) {
-      return {
-        success: false,
-        message: res.data.thong_bao_loi || res.message || 'Không thể xử lý đăng ký học phần.',
-      };
-    }
-
+    // NOTE: `is_choose` + `is_thanh_cong` means the portal already saved the change (see portalClient.ts)
+    const r = interpretSubmitResponse(res, params.is_checked);
     return {
-      success: true,
-      prerequisiteWarning: res.data.thong_bao_tien_quyet || undefined,
-      message: res.data.thong_bao_loi || (params.is_checked ? 'Đăng ký thành công' : 'Đã hủy học phần'),
+      success: r.success,
+      message: r.message,
+      needsChoiceConfirm: r.needsChoiceConfirm,
+      prerequisiteWarning: r.prerequisiteWarning,
     };
   } catch (err) {
     if (err instanceof HumgApiError) {

@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "HUMG ĐKHP Thông Minh — Live TKB",
-  "version": "1.1.0",
-  "description": "Mở tab riêng hỗ trợ đăng ký học phần trực quan với Thời khóa biểu Live, đổi khung giờ, lọc 2 nửa học kỳ và canh slot cho daotaodaihoc.humg.edu.vn",
+  "version": "1.2.0",
+  "description": "Tab riêng hỗ trợ đăng ký học phần trực quan với Thời khóa biểu Live, đổi khung giờ, canh slot và hẹn giờ tự đăng ký khi cổng mở cho daotaodaihoc.humg.edu.vn",
   "permissions": [
     "storage",
     "notifications",
-    "tabs"
+    "tabs",
+    "alarms"
   ],
   "host_permissions": [
     "https://daotaodaihoc.humg.edu.vn/*"

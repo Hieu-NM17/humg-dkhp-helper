@@ -3,6 +3,8 @@
 Tiện ích mở rộng (Manifest V3) hỗ trợ sinh viên **Trường Đại học Mỏ - Địa chất (HUMG)** tìm kiếm học phần, ướm thử lịch học, sắp xếp **Thời khóa biểu Live**, theo dõi slot trống và đồng bộ mẫu TKB trực quan cho cổng đào tạo [https://daotaodaihoc.humg.edu.vn/](https://daotaodaihoc.humg.edu.vn/).
 
 > **Nguyên tắc an toàn**: Tiện ích **không lưu mật khẩu**, chỉ mượn tạm phiên đăng nhập (`sessionStorage`) từ tab cổng đào tạo trong RAM trình duyệt (`chrome.storage.session`). Mọi quyết định **đăng ký / đổi nhóm / hủy học phần** đều chỉ là bản nháp cục bộ cho tới khi người dùng kiểm tra và xác nhận đồng ý.
+>
+> Riêng tính năng **Hẹn giờ tự đăng ký** (v1.2.0): khi bạn tick ủy quyền và lưu kế hoạch, token phiên đăng nhập được lưu cục bộ trong `chrome.storage.local` (chỉ trên máy của bạn) để service worker chạy được cả khi tab đã đóng, và **tự xóa** ngay khi kế hoạch kết thúc / bị hủy.
 
 ---
 
@@ -45,6 +47,11 @@ Tiện ích mở rộng (Manifest V3) hỗ trợ sinh viên **Trường Đại h
      - **Có môn hết slot nhưng không trùng môn khác**: Hỏi người dùng chọn *Áp dụng ngay các môn còn slot & giữ nguyên môn hết slot* hoặc *Áp dụng ngay các môn còn slot & bật canh slot cho môn hết slot*.
 9. **Chế độ Demo**:
    - Cho phép trải nghiệm toàn bộ giao diện, đổi giờ, nhập mẫu và giả lập mở slot ngay cả ngoài đợt đăng ký học phần.
+10. **⏰ Hẹn giờ tự đăng ký khi cổng mở (mới — v1.2.0)**:
+    - Xếp TKB nháp **ngay cả khi cổng đang đóng** (22h00→06h00, giữa các đợt đăng ký), rồi lưu thành **kế hoạch hẹn giờ**.
+    - Tới giờ hẹn, service worker nền tự dò cổng tới khi `trong_thoi_gian_dang_ky = true` rồi thực hiện theo thứ tự **Hủy → Đổi nhóm → Thêm mới**, tự thử lại khi lớp hết chỗ / lỗi mạng.
+    - Nguồn danh sách lớp khi cổng đóng: (1) danh sách trực tiếp nếu cổng vẫn trả về; (2) **bộ nhớ đệm** do extension tự lưu ở lần cổng mở gần nhất; (3) tối thiểu là **các môn nhà trường đã đăng ký sẵn** (kèm lịch trên TKB) — vẫn hẹn hủy được và **thêm thủ công mã môn + số nhóm** để đổi/thêm (tra cứu lại lúc cổng mở).
+    - 10 phút trước giờ hẹn tự kiểm tra phiên đăng nhập, báo thông báo nếu cần đăng nhập lại; token được tự làm mới (refresh token) và đồng bộ từ tab HUMG.
 
 ---
 
@@ -145,6 +152,36 @@ Sau khi build xong, thực hiện bước 2–6 ở **Cách 1** và trỏ tới 
 ### 7. Chuyển giao diện Sáng / Tối (Bootstrap 6.0)
 - Bấm nút **Light** hoặc **Dark** trên thanh tiêu đề để đổi giao diện theo sở thích. Lựa chọn được lưu tự động cho các lần mở sau.
 
+### 8. Hẹn giờ tự đăng ký trước khi cổng mở
+1. **Mẹo**: mở tab Extension ít nhất một lần trong lúc cổng đang mở (ví dụ đợt 1) để extension **lưu đệm danh sách lớp** — sau đó bạn xếp lịch thoải mái cả khi cổng đóng.
+2. Khi cổng đóng, thanh cảnh báo vàng **“Cổng ĐKHP đang đóng”** hiện ra kèm nguồn dữ liệu đang dùng (đệm / chỉ môn đã ĐK). Chỉnh TKB Live như bình thường (đổi nhóm, thêm, bấm xóa môn).
+3. Bấm **Hẹn giờ đăng ký** (nút chính ở góc phải dưới, hoặc nút **Hẹn giờ (n)**):
+   - Kiểm tra danh sách thao tác (lấy từ bản nháp). Nếu chưa thấy lớp mong muốn, nhập **Mã môn + Nhóm (+ Tổ)** theo TKB nhà trường công bố rồi bấm **Thêm**.
+   - Chọn **Giờ mở cổng** theo thông báo của trường (nút nhanh **06:00 gần nhất**), thời gian **chờ tối đa** nếu cổng mở trễ và số lần thử lại mỗi môn.
+   - Tick ô **Ủy quyền** rồi bấm **Lưu & hẹn giờ**.
+4. Có thể đóng tab Extension, nhưng **giữ trình duyệt mở và máy không ngủ (Sleep/Hibernate)** tại giờ hẹn. Nên để một tab `daotaodaihoc.humg.edu.vn` đã đăng nhập để token luôn được đồng bộ mới.
+5. Theo dõi tiến độ / nhật ký trong bảng **Hẹn giờ**; bạn sẽ nhận thông báo hệ thống khi cổng mở và khi hoàn tất. Nút **Chạy ngay** bỏ qua giờ hẹn (hữu ích khi cổng mở sớm), **Hủy kế hoạch** để dừng và xóa token đã lưu.
+
+> [!NOTE]
+> Mỗi sinh viên chỉ có 1 kế hoạch hoạt động; lưu kế hoạch mới sẽ thay thế kế hoạch cũ. Thao tác **Hủy môn** chạy trước và không phụ thuộc việc các môn thêm/đổi có thành công hay không — cân nhắc kỹ trước khi hẹn hủy môn.
+
+---
+
+## Kết quả khảo sát tính khả thi (23/12/2026)
+
+Khảo sát trực tiếp trên cổng bằng Playwright (tài khoản sinh viên thật, chỉ gọi API đọc dữ liệu):
+
+| Hạng mục | Kết quả |
+|---|---|
+| Lịch mở cổng | Theo thông báo của trường: mở **06h00–22h00** mỗi ngày trong từng đợt. Không có API trả về giờ mở (`dkmh/w-thoigiansinhviendkmh` trả rỗng) → người dùng nhập giờ, extension dò cờ `trong_thoi_gian_dang_ky` để biết cổng thật sự mở. |
+| Môn nhà trường đã ĐK sẵn | Đọc được qua `dkmh/w-locdskqdkmhsinhvien` (có `id_to_hoc`, nhóm, TKB, `enable_xoa`) và dự phòng qua `sch/w-locdstkbusertheohocky` (API TKB, độc lập với cửa sổ đăng ký). |
+| Danh sách lớp mở (`w-locdsnhomto`) | Có đầy đủ khi cổng mở (2094 nhóm lúc khảo sát). Khi cổng đóng: mã nguồn cổng có nhánh xử lý “có danh sách nhưng ngoài giờ”, nhưng chưa xác minh thực tế → extension dùng bộ nhớ đệm / chế độ chỉ môn đã ĐK + nhập thủ công. |
+| Thời hạn token | `access_token` có hạn ~3 tháng (`.expires`), kèm `refresh_token` → đủ để hẹn trước nhiều ngày (trừ khi bị đăng xuất). |
+| Giới hạn tần suất ĐK | `gioi_han_dkmh_bat = false` lúc khảo sát; extension vẫn tự giãn cách theo cấu hình nếu trường bật. |
+| `is_choose` khi ĐK | Mã nguồn cổng cho thấy server đã **lưu xong** rồi mới hỏi “có giữ không” → v1.2.0 coi `is_choose + is_thanh_cong` là thành công (kèm cảnh báo). |
+
+Chạy thử (dry-run, **không gửi lệnh đăng ký**) bộ máy hẹn giờ trên dữ liệu thật: xác thực phiên OK, phân giải đúng `id_to_hoc` theo mã môn + nhóm, thứ tự Hủy → Đổi → Thêm đúng.
+
 ---
 
 ## Cấu trúc thư mục
@@ -159,7 +196,7 @@ humg-dkhp-helper/
 │   ├── build.mjs                 # Script build workspace + content script + service worker
 │   └── gen-icons.mjs             # Script sinh icon PNG
 └── src/
-    ├── background/index.ts       # Service Worker quản lý tab riêng, thông báo & cầu nối phiên
+    ├── background/index.ts       # Service Worker: tab riêng, thông báo, cầu nối phiên & bộ chạy hẹn giờ (chrome.alarms)
     ├── content/main.tsx          # Script nhẹ (~3.8 KB) gắn nút nổi & đồng bộ phiên từ HUMG
     ├── workspace/                # Entrypoint cho tab làm việc riêng (workspace.html)
     ├── components/
@@ -168,16 +205,20 @@ humg-dkhp-helper/
     │   ├── LiveTimetable.tsx     # Lưới TKB Live (06:45, hiện GV, 2 nửa HK, gợi ý đổi giờ)
     │   ├── ConfirmRegistrationModal.tsx # Hộp thoại đối chiếu & xác nhận đồng ý
     │   ├── SlotWatcherPanel.tsx  # Bảng theo dõi slot đơn lẻ & gói TKB mẫu đồng bộ
+    │   ├── ScheduledRegistrationPanel.tsx # Bảng Hẹn giờ tự đăng ký khi cổng mở
     │   └── TemplateImportModal.tsx      # Modal Sao chép / Nhập mẫu TKB
     ├── lib/
-    │   ├── humgApi.ts            # Giao tiếp API cổng đào tạo HUMG + bridge phiên
+    │   ├── humgApi.ts            # Giao tiếp API cổng đào tạo HUMG + bridge phiên + dự phòng khi cổng đóng
+    │   ├── portalClient.ts       # Client API độc lập môi trường (dùng trong service worker)
+    │   ├── scheduler.ts          # Engine kế hoạch hẹn giờ (thuần logic, có unit test)
+    │   ├── scheduleStore.ts      # Lưu kế hoạch, token tạm thời & bộ nhớ đệm danh sách lớp
     │   ├── uaHeader.ts           # Sinh header xác thực chống replay của cổng AQTech
     │   ├── tkbParser.ts          # Parse HTML TKB, gộp đợt trùng, phân loại 2 nửa HK
     │   ├── draftEngine.ts        # Engine tính bản nháp, diff và phát hiện xung đột
     │   ├── templateEngine.ts     # Engine xuất/nhập mẫu TKB & phân tích đổi đồng bộ
     │   ├── storage.ts            # Lưu bản nháp, danh sách canh slot & theme
     │   ├── mockData.ts           # Dữ liệu mẫu phục vụ Chế độ Demo
-    │   └── __tests__/core.test.ts# Unit tests (Vitest)
+    │   └── __tests__/            # Unit tests (Vitest): core.test.ts, scheduler.test.ts
     ├── styles/app.css            # Hệ thống giao diện Bootstrap 6.0 Light/Dark + Tailwind v4
     └── types/dkmh.ts             # Định nghĩa TypeScript
 ```
@@ -194,6 +235,10 @@ humg-dkhp-helper/
   - Bấm **Tab đào tạo HUMG**, hoàn tất bước OTP theo yêu cầu của trường rồi quay lại tab Extension thử lại.
 - **Có dòng lịch học hiển thị đặc biệt / chưa vào lưới**:
   - Mở **Mẫu TKB** → tab **Sao chép mẫu** → bấm **Copy dữ liệu chẩn đoán parser** (đã ẩn thông tin cá nhân) để gửi khi báo lỗi.
+- **Kế hoạch hẹn giờ báo “Kiểm tra trước giờ mở THẤT BẠI” / phiên hết hạn**:
+  - Mở `daotaodaihoc.humg.edu.vn`, đăng nhập lại và để tab đó mở vài giây — extension tự cập nhật token mới cho kế hoạch (không cần tạo lại).
+- **Kế hoạch “Hết thời gian chờ”**:
+  - Cổng không mở trong khoảng chờ đã chọn (hoặc máy ngủ / trình duyệt tắt). Tạo lại kế hoạch với giờ đúng hoặc khoảng chờ dài hơn. Windows: tắt Sleep trong *Settings → System → Power* trước đêm đăng ký.
 
 ---
 

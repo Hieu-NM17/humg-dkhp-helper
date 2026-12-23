@@ -98,11 +98,24 @@ export interface RegisteredCourse {
   section: CourseSection;
 }
 
+/**
+ * Where the course catalog (list of sections) came from:
+ * - live: fresh `w-locdsnhomto` while the portal is open
+ * - cache: last catalog cached by the extension during an earlier open window (slots may be stale)
+ * - registered_only: portal closed & no cache -> only sections the school already registered for you
+ */
+export type CatalogSource = 'live' | 'cache' | 'registered_only';
+
 export interface DkmhPortalData {
   isDemo: boolean;
   hocKyDangKy: string;
   ghiChuDkmh: string;
   trongThoiGianDangKy: boolean;
+  catalogSource?: CatalogSource;
+  /** Timestamp of the cached catalog when catalogSource === 'cache' */
+  catalogCachedAt?: number;
+  /** Message returned by the portal when it refused to list sections (e.g. outside registration time) */
+  portalClosedMessage?: string;
   soTinChiMin: number;
   sections: CourseSection[];
   registered: RegisteredCourse[];
@@ -207,6 +220,86 @@ export interface TimetableTemplate {
   hocKy?: string;
   exportedAt: string;
   items: TimetableTemplateItem[];
+}
+
+// ───────────────────────── Scheduled pre-registration ─────────────────────────
+
+export type ScheduledActionType = 'add' | 'swap' | 'drop';
+
+export interface ScheduledSectionRef {
+  id_to_hoc?: string;
+  nhom_to: string;
+  to?: string;
+}
+
+export type ScheduledItemStatus = 'pending' | 'success' | 'failed' | 'skipped';
+
+export interface ScheduledPlanItem {
+  key: string;
+  action: ScheduledActionType;
+  subjectKey: string;
+  ma_mon: string;
+  ten_mon: string;
+  so_tc: number;
+  /** Section to register (add / swap). Resolved by id_to_hoc first, then ma_mon + nhom_to (+ to). */
+  target?: ScheduledSectionRef;
+  /** Section currently registered (swap / drop) */
+  previous?: ScheduledSectionRef;
+  status: ScheduledItemStatus;
+  attempts: number;
+  message?: string;
+  doneAt?: number;
+}
+
+export type ScheduledPlanStatus =
+  | 'armed'          // Waiting for the scheduled time
+  | 'waiting_open'   // Scheduled time reached, polling until the portal actually opens
+  | 'running'        // Portal open, executing items
+  | 'completed'      // Every item succeeded / skipped
+  | 'partial'        // Some items failed
+  | 'failed'         // Nothing succeeded
+  | 'expired'        // Portal never opened within the waiting window
+  | 'cancelled';
+
+export interface ScheduledPlanLogEntry {
+  at: number;
+  text: string;
+  level?: 'info' | 'success' | 'error';
+}
+
+export interface ScheduledPlan {
+  id: string;
+  /** Student code (userName) the plan belongs to */
+  scopeKey: string;
+  hocKy: string;
+  label: string;
+  createdAt: number;
+  /** Moment the portal is expected to open (ms epoch) */
+  openAt: number;
+  /** Keep polling for this many minutes after openAt if the portal is still closed */
+  waitWindowMin: number;
+  /** Retries per item while the portal is open (slot full / transient errors) */
+  maxAttemptsPerItem: number;
+  /** Explicit consent timestamp — the background worker refuses to run plans without it */
+  authorizedAt: number;
+  status: ScheduledPlanStatus;
+  items: ScheduledPlanItem[];
+  log: ScheduledPlanLogEntry[];
+  lastCheckAt?: number;
+  lastMessage?: string;
+  startedAt?: number;
+  completedAt?: number;
+  /** Runner lock heartbeat (prevents two service-worker loops running the same plan) */
+  runnerHeartbeatAt?: number;
+}
+
+export interface ScheduledCredentials {
+  currentUserRaw: string;
+  currentUserInfoRaw?: string | null;
+  idpc?: string | null;
+  nganh?: string | null;
+  settingDangNhapRaw?: string | null;
+  savedAt: number;
 }
 
 export interface TemplateBundleSectionRef {

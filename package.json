@@ -1,7 +1,7 @@
 {
   "name": "humg-dkhp-helper",
-  "version": "1.0.0",
-  "description": "Chrome/Edge Extension hỗ trợ đăng ký học phần trực quan với Thời khóa biểu Live cho sinh viên HUMG (daotaodaihoc.humg.edu.vn)",
+  "version": "1.2.0",
+  "description": "Chrome/Edge Extension há»— trá»£ Ä‘Äƒng kÃ½ há»c pháº§n trá»±c quan vá»›i Thá»i khÃ³a biá»ƒu Live cho sinh viÃªn HUMG (daotaodaihoc.humg.edu.vn)",
   "private": true,
   "type": "module",
   "scripts": {

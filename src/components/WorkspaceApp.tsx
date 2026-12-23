@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlarmClock,
   AlertCircle,
   BellRing,
   Database,
@@ -20,6 +21,7 @@ import type {
   DkmhPortalData,
   DraftChoices,
   ExecutionItemResult,
+  ScheduledPlan,
   SemesterHalfFilter,
   TemplateWatchBundle,
   WatchedSlotItem,
@@ -29,8 +31,15 @@ import {
   canConnectLivePortal,
   fetchPortalDkmhData,
   focusOrOpenHumgPortal,
+  getSessionSnapshotForSchedule,
   submitCourseRegistration,
 } from '../lib/humgApi';
+import { isPlanActive } from '../lib/scheduler';
+import { loadPlans, STORAGE_KEY_PLANS } from '../lib/scheduleStore';
+import {
+  ScheduledRegistrationPanel,
+  type ArmPlanInput,
+} from './ScheduledRegistrationPanel';
 import { buildTimetableBlocks, computeDraftDiff, getSubjectKey } from '../lib/draftEngine';
 import { resetDemoState, simulateDemoSlotOpen } from '../lib/mockData';
 import {
@@ -95,6 +104,21 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const [toast, setToast] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [colorMode, setColorMode] = useState<BsColorMode>('light');
   const [semesterHalf, setSemesterHalf] = useState<SemesterHalfFilter>('all');
+  const [showSchedulePanel, setShowSchedulePanel] = useState(false);
+  const [allPlans, setAllPlans] = useState<ScheduledPlan[]>([]);
+
+  // Scheduled plans live in chrome.storage.local and are written by the background worker
+  useEffect(() => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return;
+    loadPlans().then(setAllPlans).catch(() => {});
+    const listener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && changes[STORAGE_KEY_PLANS]) {
+        setAllPlans((changes[STORAGE_KEY_PLANS].newValue as ScheduledPlan[]) || []);
+      }
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => chrome.storage.onChanged.removeListener(listener);
+  }, []);
 
   useEffect(() => {
     loadThemePreference().then(setColorMode);
@@ -776,6 +800,60 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
   const dropCount = diffs.filter((d) => d.type === 'drop').length;
   const watchDiffCount = diffs.filter((d) => d.isOutOfSlot).length;
 
+  const scopePlans = useMemo(
+    () => allPlans.filter((p) => p.scopeKey === scopeKey).sort((a, b) => b.createdAt - a.createdAt),
+    [allPlans, scopeKey]
+  );
+  const activePlanCount = scopePlans.filter(isPlanActive).length;
+  const portalClosed = Boolean(data && !data.isDemo && !data.trongThoiGianDangKy);
+
+  const sendSchedMessage = async (payload: Record<string, unknown>): Promise<{ ok?: boolean; error?: string }> => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      return { ok: false, error: 'Chỉ hoạt động khi chạy dưới dạng Extension.' };
+    }
+    try {
+      return ((await chrome.runtime.sendMessage(payload)) as { ok?: boolean; error?: string }) || { ok: false };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  };
+
+  const handleArmPlan = async (input: ArmPlanInput): Promise<string | null> => {
+    if (!data || data.isDemo) return 'Không thể hẹn giờ trong chế độ Demo.';
+    const userName = data.userInfo?.userName;
+    if (!userName) return 'Chưa xác định được mã sinh viên từ phiên đăng nhập.';
+    const snap = getSessionSnapshotForSchedule();
+    if (!snap) return 'Chưa có phiên đăng nhập HUMG. Hãy đăng nhập trên tab daotaodaihoc.humg.edu.vn rồi bấm Tải lại.';
+    const now = Date.now();
+    const counts = {
+      add: input.items.filter((i) => i.action === 'add').length,
+      swap: input.items.filter((i) => i.action === 'swap').length,
+      drop: input.items.filter((i) => i.action === 'drop').length,
+    };
+    const plan: ScheduledPlan = {
+      id: `plan_${now}`,
+      scopeKey: userName,
+      hocKy: data.hocKyDangKy,
+      label: `+${counts.add} thêm · ⇄${counts.swap} đổi · -${counts.drop} hủy`,
+      createdAt: now,
+      openAt: input.openAt,
+      waitWindowMin: input.waitWindowMin,
+      maxAttemptsPerItem: input.maxAttemptsPerItem,
+      authorizedAt: now,
+      status: 'armed',
+      items: input.items.map((i) => ({ ...i, status: 'pending', attempts: 0, message: undefined })),
+      log: [{ at: now, text: `Đã tạo kế hoạch, hẹn ${new Date(input.openAt).toLocaleString('vi-VN', { hour12: false })}.`, level: 'info' }],
+    };
+    const res = await sendSchedMessage({
+      type: 'HUMG_SCHED_ARM',
+      plan,
+      credentials: { ...snap, savedAt: now },
+    });
+    if (!res.ok) return res.error || 'Không lưu được kế hoạch vào bộ chạy nền.';
+    showToast('success', 'Đã hẹn giờ tự đăng ký. Có thể đóng tab này, nhưng giữ trình duyệt mở.');
+    return null;
+  };
+
   return (
     <div
       data-bs-theme={colorMode}
@@ -964,6 +1042,32 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
         </div>
       )}
 
+      {/* Portal closed banner: the student can still plan & schedule */}
+      {portalClosed && data && (
+        <div className="px-4 py-2 bg-amber-500 text-white flex items-center justify-between gap-3 flex-wrap text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlarmClock className="w-4 h-4 shrink-0" />
+            <span className="min-w-0">
+              <strong>Cổng ĐKHP đang đóng.</strong>{' '}
+              {data.catalogSource === 'cache'
+                ? `Đang dùng danh sách lớp đệm lúc ${new Date(data.catalogCachedAt || 0).toLocaleString('vi-VN', { hour12: false })}.`
+                : data.catalogSource === 'registered_only'
+                  ? `Chỉ có ${data.registered.length} môn nhà trường đã đăng ký sẵn.`
+                  : ''}{' '}
+              Xếp TKB nháp rồi hẹn giờ để extension tự đăng ký khi cổng mở.
+              {data.portalClosedMessage ? ` (Cổng báo: ${data.portalClosedMessage})` : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSchedulePanel(true)}
+            className="bs-btn text-xs px-3 py-1 bg-white text-amber-800 font-bold hover:bg-amber-50 cursor-pointer"
+          >
+            Hẹn giờ đăng ký
+          </button>
+        </div>
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div
@@ -1115,10 +1219,28 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {/* Scheduled pre-registration trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowSchedulePanel((v) => !v);
+              setShowWatcherPanel(false);
+            }}
+            className={`bs-btn text-xs px-3 py-2 font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+              activePlanCount > 0 ? 'bs-badge-primary' : 'bs-btn-outline'
+            }`}
+          >
+            <AlarmClock className="w-3.5 h-3.5" />
+            Hẹn giờ ({activePlanCount})
+          </button>
+
           {/* Watcher Drawer Trigger */}
           <button
             type="button"
-            onClick={() => setShowWatcherPanel((v) => !v)}
+            onClick={() => {
+              setShowWatcherPanel((v) => !v);
+              setShowSchedulePanel(false);
+            }}
             className={`bs-btn text-xs px-3 py-2 font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
               readyToConfirmWatchers.length > 0 || readyToConfirmBundles.length > 0
                 ? 'bg-emerald-600 text-white border border-emerald-600 animate-pulse'
@@ -1145,16 +1267,37 @@ export const WorkspaceApp: React.FC<WorkspaceAppProps> = ({
             type="button"
             disabled={diffs.length === 0}
             onClick={() => {
+              if (portalClosed) {
+                setShowWatcherPanel(false);
+                setShowSchedulePanel(true);
+                return;
+              }
               setExecutionResults(null);
               setShowConfirmModal(true);
             }}
+            title={portalClosed ? 'Cổng đang đóng — lưu bản nháp thành kế hoạch hẹn giờ' : undefined}
             className="bs-btn-primary text-xs sm:text-sm px-4 py-2 font-bold disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1.5 shadow-sm cursor-pointer transition"
           >
-            <ShieldCheck className="w-4 h-4" />
-            Xác nhận & Đăng ký ({diffs.length})
+            {portalClosed ? <AlarmClock className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+            {portalClosed ? `Hẹn giờ đăng ký (${diffs.length})` : `Xác nhận & Đăng ký (${diffs.length})`}
           </button>
         </div>
       </footer>
+
+      {/* Scheduled pre-registration panel */}
+      {data && (
+        <ScheduledRegistrationPanel
+          isOpen={showSchedulePanel}
+          data={data}
+          diffs={diffs}
+          plans={scopePlans}
+          onClose={() => setShowSchedulePanel(false)}
+          onArm={handleArmPlan}
+          onCancel={(id) => void sendSchedMessage({ type: 'HUMG_SCHED_CANCEL', id })}
+          onRemove={(id) => void sendSchedMessage({ type: 'HUMG_SCHED_REMOVE', id })}
+          onRunNow={(id) => void sendSchedMessage({ type: 'HUMG_SCHED_RUN_NOW', id })}
+        />
+      )}
 
       {/* Slot Watcher Panel */}
       <SlotWatcherPanel
