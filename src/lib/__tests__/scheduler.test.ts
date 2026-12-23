@@ -3,8 +3,10 @@ import type { RawKqDkmh, RawToHoc, ScheduledPlan, ScheduledPlanItem } from '../.
 import {
   buildManualPlanItem,
   expirePlan,
+  findFallbackCandidates,
   isWindowExpired,
   orderPlanItems,
+  parseFallbackGroups,
   resolveSection,
   runPlanPass,
   suggestOpenAt,
@@ -217,5 +219,99 @@ describe('interpretSubmitResponse', () => {
       message: 'Hết chỗ',
     });
     expect(interpretSubmitResponse(null, true).success).toBe(false);
+  });
+});
+
+// ───────────────────────── Backup groups (nhóm dự phòng) ─────────────────────────
+
+const tkbAt = (thu: number) => `Thứ ${thu},tiết 1->3,Ph A,GV X,05/01/27 đến 26/01/27`;
+const F_C1 = sec({ id_to_hoc: 'fc1', ma_mon: 'C', nhom_to: '01', tkb: tkbAt(2) });
+const F_C2 = sec({ id_to_hoc: 'fc2', ma_mon: 'C', nhom_to: '02', tkb: tkbAt(5), sl_cl: 0, sl_dk: 60 });
+const F_C3 = sec({ id_to_hoc: 'fc3', ma_mon: 'C', nhom_to: '03', tkb: tkbAt(3), sl_cl: 5 });
+const F_C4 = sec({ id_to_hoc: 'fc4', ma_mon: 'C', nhom_to: '04', tkb: tkbAt(4), sl_cl: 30 });
+const F_C5 = sec({ id_to_hoc: 'fc5', ma_mon: 'C', nhom_to: '05', tkb: tkbAt(6), sl_cl: 10 });
+const F_C6 = sec({ id_to_hoc: 'fc6', ma_mon: 'C', nhom_to: '06', tkb: tkbAt(7), sl_cl: 40, enable: false });
+const F_D1 = sec({ id_to_hoc: 'fd1', ma_mon: 'D', nhom_to: '01', tkb: tkbAt(4) });
+const F_E1 = sec({ id_to_hoc: 'fe1', ma_mon: 'E', nhom_to: '01', tkb: tkbAt(6) });
+const F_SECTIONS = [F_C1, F_C2, F_C3, F_C4, F_C5, F_C6, F_D1, F_E1];
+
+function swapC(extra: Partial<ScheduledPlanItem> = {}): ScheduledPlanItem {
+  return item({
+    action: 'swap',
+    ma_mon: 'C',
+    target: { id_to_hoc: 'fc2', nhom_to: '02' },
+    previous: { id_to_hoc: 'fc1', nhom_to: '01' },
+    ...extra,
+  });
+}
+
+describe('backup groups', () => {
+  it('parses group lists', () => {
+    expect(parseFallbackGroups('03, 5 ;07/2')).toEqual([
+      { nhom_to: '03', to: undefined },
+      { nhom_to: '5', to: undefined },
+      { nhom_to: '07', to: '2' },
+    ]);
+  });
+
+  it('auto mode: skips held / clashing / disabled groups and prefers most free seats', () => {
+    const it = swapC({ fallbackMode: 'auto' });
+    const cands = findFallbackCandidates(it, plan([it]), F_SECTIONS, [kq(F_C1), kq(F_D1)], F_C2);
+    // fc1 held, fc2 primary, fc4 clashes with D (Thứ 4), fc6 disabled -> fc5 (10 seats) then fc3 (5 seats)
+    expect(cands.map((c) => c.id_to_hoc)).toEqual(['fc5', 'fc3']);
+  });
+
+  it('uses the best backup when the main group is full', async () => {
+    const { deps, calls } = makeDeps({ sections: F_SECTIONS, registered: [kq(F_C1), kq(F_D1)] });
+    const p = await runPlanPass(plan([swapC({ fallbackMode: 'auto' })]), deps);
+    expect(calls).toEqual([{ id: 'fc5', checked: true }]);
+    expect(p.items[0].status).toBe('success');
+    expect(p.items[0].usedSection).toMatchObject({ id_to_hoc: 'fc5', isFallback: true });
+    expect(p.items[0].message).toContain('dự phòng N05');
+  });
+
+  it('list mode: only tries the groups the student typed, in order', async () => {
+    const { deps, calls } = makeDeps({ sections: F_SECTIONS, registered: [kq(F_C1), kq(F_D1)] });
+    const p = await runPlanPass(
+      plan([swapC({ fallbackMode: 'list', fallbacks: [{ nhom_to: '3' }] })]),
+      deps
+    );
+    expect(calls).toEqual([{ id: 'fc3', checked: true }]);
+    expect(p.items[0].usedSection?.nhom_to).toBe('03');
+  });
+
+  it('falls back in the same pass when the portal rejects the main group', async () => {
+    const open = { ...F_C2, sl_cl: 3 };
+    const { deps, calls } = makeDeps(
+      { sections: [F_C1, open, F_C3, F_C5], registered: [kq(F_C1)] },
+      (id) => (id === 'fc2' ? { success: false, message: 'Hết sĩ số' } : { success: true, message: 'OK' })
+    );
+    const p = await runPlanPass(plan([swapC({ fallbackMode: 'auto' })]), deps);
+    expect(calls.map((c) => c.id)).toEqual(['fc2', 'fc5']);
+    expect(p.items[0].status).toBe('success');
+  });
+
+  it('avoids clashing with the target of another pending item', async () => {
+    const { deps, calls } = makeDeps({ sections: F_SECTIONS, registered: [kq(F_C1), kq(F_D1)] });
+    const p = await runPlanPass(
+      plan([
+        swapC({ fallbackMode: 'auto' }),
+        item({ action: 'add', ma_mon: 'E', target: { id_to_hoc: 'fe1', nhom_to: '01' } }),
+      ]),
+      deps
+    );
+    // fc5 (Thứ 6) clashes with E1 that will be added -> fc3
+    expect(calls).toEqual([
+      { id: 'fc3', checked: true },
+      { id: 'fe1', checked: true },
+    ]);
+    expect(p.status).toBe('completed');
+  });
+
+  it('mode none keeps the old behaviour (wait for the main group)', async () => {
+    const { deps, calls } = makeDeps({ sections: F_SECTIONS, registered: [kq(F_C1)] });
+    const p = await runPlanPass(plan([swapC({ fallbackMode: 'none' })]), deps);
+    expect(calls).toHaveLength(0);
+    expect(p.items[0].status).toBe('pending');
   });
 });

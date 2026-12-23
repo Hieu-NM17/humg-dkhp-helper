@@ -11,6 +11,7 @@
  */
 import type {
   DraftDiffItem,
+  ParsedSession,
   RawKqDkmh,
   RawToHoc,
   ScheduledPlan,
@@ -20,6 +21,7 @@ import type {
   ScheduledSectionRef,
 } from '../types/dkmh';
 import type { RegistrationState, SubmitResult } from './portalClient';
+import { parseTkbHtml, sectionsConflict } from './tkbParser';
 
 export const ACTIVE_PLAN_STATUSES: ScheduledPlanStatus[] = ['armed', 'waiting_open', 'running'];
 /** Wake the runner this long before openAt (alarms may fire a little late) */
@@ -139,6 +141,124 @@ function findRegisteredForItem(item: ScheduledPlanItem, registered: RawKqDkmh[])
   return registered.find((r) => r.to_hoc.ma_mon === item.ma_mon);
 }
 
+function refFromRaw(sec: RawToHoc): ScheduledSectionRef {
+  return { id_to_hoc: sec.id_to_hoc, nhom_to: sec.nhom_to, to: sec.to || undefined };
+}
+
+/** Parses group strings like "03, 5 ; 07/2" into refs ("07/2" = group 07, sub-group 2) */
+export function parseFallbackGroups(input: string): ScheduledSectionRef[] {
+  return input
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((tok) => {
+      const [nhom, to] = tok.split('/');
+      return { nhom_to: nhom, to: to || undefined };
+    });
+}
+
+function resolveExplicitFallbacks(item: ScheduledPlanItem, sections: RawToHoc[]): RawToHoc[] {
+  if (!item.fallbackMode || item.fallbackMode === 'none') return [];
+  const out: RawToHoc[] = [];
+  for (const ref of item.fallbacks || []) {
+    const s = resolveSection(ref, item.ma_mon, sections);
+    if (s && !out.some((o) => o.id_to_hoc === s.id_to_hoc)) out.push(s);
+  }
+  return out;
+}
+
+const sessionCache = new Map<string, ParsedSession[]>();
+function sessionsOf(sec: RawToHoc): ParsedSession[] {
+  const key = `${sec.id_to_hoc}|${sec.tkb || ''}`;
+  let s = sessionCache.get(key);
+  if (!s) {
+    s = parseTkbHtml(sec.tkb).sessions;
+    if (sessionCache.size > 5000) sessionCache.clear();
+    sessionCache.set(key, s);
+  }
+  return s;
+}
+
+/**
+ * Sections the student is expected to hold after the plan finishes, excluding `item`'s own subject:
+ * current registrations minus pending drops / pending changes, plus the main targets of other pending changes.
+ */
+export function plannedOtherSections(
+  item: ScheduledPlanItem,
+  plan: ScheduledPlan,
+  sections: RawToHoc[],
+  registered: RawKqDkmh[]
+): RawToHoc[] {
+  const pendingDrop = new Set(
+    plan.items.filter((i) => i.action === 'drop' && i.status === 'pending').map((i) => i.ma_mon)
+  );
+  const pendingChange = new Map(
+    plan.items
+      .filter((i) => i.action !== 'drop' && i.status === 'pending' && i.key !== item.key)
+      .map((i) => [i.ma_mon, i] as const)
+  );
+  const out: RawToHoc[] = [];
+  for (const r of registered) {
+    const ma = r.to_hoc.ma_mon;
+    if (ma === item.ma_mon || pendingDrop.has(ma) || pendingChange.has(ma)) continue;
+    out.push(r.to_hoc);
+  }
+  for (const [ma, other] of pendingChange) {
+    if (ma === item.ma_mon) continue;
+    const t = resolveSection(other.target, ma, sections);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+/**
+ * Backup groups to try (in order) when the main target cannot be registered:
+ * explicit list first, then (mode 'auto') every other open group of the subject with seats that does not
+ * clash with the planned timetable, most free seats first. The currently held group is never a candidate.
+ */
+export function findFallbackCandidates(
+  item: ScheduledPlanItem,
+  plan: ScheduledPlan,
+  sections: RawToHoc[],
+  registered: RawKqDkmh[],
+  primary: RawToHoc | null
+): RawToHoc[] {
+  const mode = item.fallbackMode || 'none';
+  if (mode === 'none') return [];
+  const excluded = new Set<string>();
+  if (primary) excluded.add(primary.id_to_hoc);
+  const held = registered.find((r) => r.to_hoc.ma_mon === item.ma_mon);
+  if (held) excluded.add(held.to_hoc.id_to_hoc);
+  if (item.previous?.id_to_hoc) excluded.add(item.previous.id_to_hoc);
+
+  const out: RawToHoc[] = [];
+  for (const s of resolveExplicitFallbacks(item, sections)) {
+    if (excluded.has(s.id_to_hoc)) continue;
+    excluded.add(s.id_to_hoc);
+    out.push(s);
+  }
+  if (mode !== 'auto') return out;
+
+  const others = plannedOtherSections(item, plan, sections, registered);
+  const otherSessions = others.flatMap(sessionsOf);
+  const auto = sections
+    .filter(
+      (s) =>
+        s.ma_mon === item.ma_mon &&
+        !excluded.has(s.id_to_hoc) &&
+        s.enable !== false &&
+        Number(s.sl_cl) > 0
+    )
+    .filter((s) => {
+      const ss = sessionsOf(s);
+      // Unparseable timetable -> cannot prove there is no clash -> skip for automatic choice
+      if (ss.length === 0) return false;
+      return !sectionsConflict(ss, otherSessions);
+    })
+    .sort((a, b) => Number(b.sl_cl) - Number(a.sl_cl));
+  return [...out, ...auto];
+}
+
 export interface PlanPassDeps {
   loadState: () => Promise<RegistrationState>;
   submit: (idToHoc: string, isChecked: boolean) => Promise<SubmitResult>;
@@ -236,52 +356,88 @@ export async function runPlanPass(input: ScheduledPlan, deps: PlanPassDeps): Pro
       continue;
     }
 
-    const target = resolveSection(live.target, live.ma_mon, state.sections);
-    if (!target) {
-      live.attempts++;
-      live.message = `Không tìm thấy nhóm ${live.target?.nhom_to ?? '?'} của môn ${live.ma_mon} trong danh sách mở.`;
-      if (live.attempts >= plan.maxAttemptsPerItem) {
-        live.status = 'failed';
-        live.doneAt = at;
-        pushLog(plan, `${live.ten_mon}: ${live.message}`, 'error', at);
-      }
-      continue;
-    }
-    if (target.ten_mon && (!live.ten_mon || live.ten_mon === live.ma_mon)) live.ten_mon = target.ten_mon;
+    const primary = resolveSection(live.target, live.ma_mon, state.sections);
+    const nameSrc = primary || state.sections.find((s) => s.ma_mon === live.ma_mon);
+    if (nameSrc?.ten_mon && (!live.ten_mon || live.ten_mon === live.ma_mon)) live.ten_mon = nameSrc.ten_mon;
     if (state.subjectNames[live.ma_mon] && live.ten_mon === live.ma_mon) live.ten_mon = state.subjectNames[live.ma_mon];
 
-    if (registered.some((r) => r.to_hoc.id_to_hoc === target.id_to_hoc) || target.is_dk) {
+    // Already holding the main target (or one of the explicit backups) -> nothing to do
+    const explicitBackups = resolveExplicitFallbacks(live, state.sections);
+    const regForSubject = registered.find((r) => r.to_hoc.ma_mon === live.ma_mon);
+    const heldTarget =
+      (primary && (primary.is_dk || regForSubject?.to_hoc.id_to_hoc === primary.id_to_hoc) && primary) ||
+      explicitBackups.find((s) => regForSubject?.to_hoc.id_to_hoc === s.id_to_hoc);
+    if (heldTarget) {
       live.status = 'skipped';
-      live.message = `Đã có sẵn nhóm ${target.nhom_to} trong kết quả đăng ký.`;
+      live.message = `Đã có sẵn nhóm ${heldTarget.nhom_to} trong kết quả đăng ký.`;
+      live.usedSection = { ...refFromRaw(heldTarget), isFallback: heldTarget !== primary };
       live.doneAt = at;
       pushLog(plan, `${live.ten_mon}: ${live.message}`, 'info', at);
       continue;
     }
-    if (Number(target.sl_cl) <= 0) {
-      live.attempts++;
-      live.message = `Nhóm ${target.nhom_to} đang hết chỗ (${target.sl_dk}/${target.sl_cp}) \u2014 sẽ thử lại.`;
-      if (live.attempts >= plan.maxAttemptsPerItem) {
-        live.status = 'failed';
-        live.message = `Nhóm ${target.nhom_to} hết chỗ sau ${live.attempts} lần thử.`;
-        live.doneAt = at;
-        pushLog(plan, `${live.ten_mon}: ${live.message}`, 'error', at);
-      }
-      continue;
+
+    const candidates: { sec: RawToHoc; isFallback: boolean }[] = [];
+    if (primary) candidates.push({ sec: primary, isFallback: false });
+    for (const sec of findFallbackCandidates(live, plan, state.sections, registered, primary)) {
+      candidates.push({ sec, isFallback: true });
     }
 
-    if (!first) await deps.sleep(minGapMs);
-    first = false;
+    const notes: string[] = [];
+    if (!primary) notes.push(`không thấy nhóm chính N${live.target?.nhom_to ?? '?'}`);
+    let succeeded = false;
+    let lastRes: SubmitResult | null = null;
+    for (const c of candidates) {
+      if (Number(c.sec.sl_cl) <= 0) {
+        notes.push(`N${c.sec.nhom_to} hết chỗ (${c.sec.sl_dk}/${c.sec.sl_cp})`);
+        continue;
+      }
+      if (!first) await deps.sleep(minGapMs);
+      first = false;
+      const res = await deps.submit(c.sec.id_to_hoc, true);
+      lastRes = res;
+      if (res.success) {
+        succeeded = true;
+        live.attempts++;
+        live.usedSection = { ...refFromRaw(c.sec), isFallback: c.isFallback };
+        applyResult(
+          plan,
+          live,
+          c.isFallback
+            ? {
+                ...res,
+                message: `Dùng nhóm dự phòng N${c.sec.nhom_to}${notes.length ? ` (${notes.join('; ')})` : ''} · ${res.message}`,
+              }
+            : res,
+          deps.now()
+        );
+        registered = registered.filter((r) => r.to_hoc.ma_mon !== live.ma_mon);
+        registered.push({
+          id_kqdk: 'local',
+          ngay_dang_ky: new Date().toISOString(),
+          enable_xoa: true,
+          to_hoc: c.sec,
+        });
+        break;
+      }
+      notes.push(`N${c.sec.nhom_to}: ${res.message}`);
+      if (res.requiresOtp) break;
+    }
+    if (succeeded) continue;
+
     live.attempts++;
-    const res = await deps.submit(target.id_to_hoc, true);
-    applyResult(plan, live, res, deps.now());
-    if (res.success) {
-      registered = registered.filter((r) => r.to_hoc.ma_mon !== live.ma_mon);
-      registered.push({
-        id_kqdk: 'local',
-        ngay_dang_ky: new Date().toISOString(),
-        enable_xoa: true,
-        to_hoc: target,
-      });
+    live.message = `${notes.join('; ') || 'Không có nhóm phù hợp'} — sẽ thử lại.`;
+    // Business errors (trùng lịch, vượt tín chỉ...) get a few retries; full / missing groups use the plan limit
+    const limit =
+      lastRes && !lastRes.success && !lastRes.transient
+        ? Math.min(plan.maxAttemptsPerItem, 3)
+        : plan.maxAttemptsPerItem;
+    if (lastRes?.requiresOtp || live.attempts >= limit) {
+      live.status = 'failed';
+      live.doneAt = at;
+      live.message = `Thất bại sau ${live.attempts} lần: ${notes.join('; ') || 'không có nhóm phù hợp'}`;
+      pushLog(plan, `${live.ten_mon}: ${live.message}`, 'error', at);
+    } else if (live.attempts === 1) {
+      pushLog(plan, `${live.ten_mon}: ${live.message}`, 'info', at);
     }
   }
 
@@ -307,7 +463,7 @@ function applyResult(plan: ScheduledPlan, item: ScheduledPlanItem, res: SubmitRe
     item.status = 'success';
     item.doneAt = at;
     item.message = res.prerequisiteWarning ? `${res.message} \u00b7 ${res.prerequisiteWarning}` : res.message;
-    pushLog(plan, `${verb} ${item.ten_mon} (${item.ma_mon}${item.target ? ` - N${item.target.nhom_to}` : ''}): ${item.message}`, 'success', at);
+    pushLog(plan, `${verb} ${item.ten_mon} (${item.ma_mon}${item.usedSection || item.target ? ` - N${(item.usedSection || item.target)!.nhom_to}` : ''}): ${item.message}`, 'success', at);
     return;
   }
   item.message = res.message;

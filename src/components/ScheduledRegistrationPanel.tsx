@@ -15,6 +15,8 @@ import {
 import type {
   DkmhPortalData,
   DraftDiffItem,
+  RawKqDkmh,
+  ScheduledFallbackMode,
   ScheduledPlan,
   ScheduledPlanItem,
   ScheduledPlanStatus,
@@ -22,8 +24,11 @@ import type {
 import {
   buildManualPlanItem,
   buildPlanItemsFromDiffs,
+  findFallbackCandidates,
   isPlanActive,
   orderPlanItems,
+  parseFallbackGroups,
+  resolveSection,
   suggestOpenAt,
 } from '../lib/scheduler';
 
@@ -95,6 +100,34 @@ function itemLabel(it: ScheduledPlanItem): string {
   return `${ACTION_LABEL[it.action]} ${it.ten_mon} · ${it.ma_mon}${it.action === 'drop' ? prev : `${prev}${target}`}`;
 }
 
+function fallbackSummary(it: ScheduledPlanItem): string {
+  if (it.action === 'drop') return '';
+  if (it.usedSection?.isFallback) return ` ⇒ đã dùng N${it.usedSection.nhom_to} (dự phòng)`;
+  const list = (it.fallbacks || []).map((f) => f.nhom_to + (f.to ? `/${f.to}` : '')).join(', ');
+  if (it.fallbackMode === 'auto') return ` · dự phòng: ${list ? `${list} rồi ` : ''}tự chọn`;
+  if (it.fallbackMode === 'list' && list) return ` · dự phòng: ${list}`;
+  return '';
+}
+
+interface FallbackCfg {
+  mode: ScheduledFallbackMode;
+  groups: string;
+}
+
+function applyFallbackCfg(
+  it: ScheduledPlanItem,
+  cfg: FallbackCfg | undefined,
+  defaultMode: ScheduledFallbackMode
+): ScheduledPlanItem {
+  if (it.action === 'drop') return { ...it, fallbackMode: 'none', fallbacks: undefined };
+  const mode = cfg?.mode ?? defaultMode;
+  const fallbacks = parseFallbackGroups(cfg?.groups ?? '');
+  if (mode === 'none' || (mode === 'list' && fallbacks.length === 0)) {
+    return { ...it, fallbackMode: 'none', fallbacks: undefined };
+  }
+  return { ...it, fallbackMode: mode, fallbacks: fallbacks.length ? fallbacks : undefined };
+}
+
 export const ScheduledRegistrationPanel: React.FC<Props> = ({
   isOpen,
   data,
@@ -118,6 +151,8 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
   const [arming, setArming] = useState(false);
   const [armError, setArmError] = useState<string | null>(null);
   const [expandedLog, setExpandedLog] = useState<string | null>(null);
+  const [defaultFallback, setDefaultFallback] = useState<ScheduledFallbackMode>('auto');
+  const [fallbackCfg, setFallbackCfg] = useState<Record<string, FallbackCfg>>({});
 
   useEffect(() => {
     if (!isOpen) return;
@@ -128,8 +163,44 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
   const draftItems = useMemo(() => buildPlanItemsFromDiffs(diffs), [diffs]);
   const allItems = useMemo(() => {
     const draftKeys = new Set(draftItems.map((i) => i.subjectKey));
-    return orderPlanItems([...draftItems, ...manualItems.filter((m) => !draftKeys.has(m.subjectKey))]);
-  }, [draftItems, manualItems]);
+    return orderPlanItems(
+      [...draftItems, ...manualItems.filter((m) => !draftKeys.has(m.subjectKey))].map((it) =>
+        applyFallbackCfg(it, fallbackCfg[it.key], defaultFallback)
+      )
+    );
+  }, [draftItems, manualItems, fallbackCfg, defaultFallback]);
+
+  // Preview how many backup groups exist right now (final choice is made again at opening time)
+  const fallbackPreview = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (data.catalogSource === 'registered_only') return out;
+    const registeredRaw: RawKqDkmh[] = data.registered.map((r) => ({
+      id_kqdk: r.id_kqdk,
+      ngay_dang_ky: r.ngay_dang_ky,
+      enable_xoa: r.enable_xoa,
+      to_hoc: r.section,
+    }));
+    const previewPlan = {
+      id: 'preview',
+      scopeKey: '',
+      hocKy: '',
+      label: '',
+      createdAt: 0,
+      openAt: 0,
+      waitWindowMin: 0,
+      maxAttemptsPerItem: 1,
+      authorizedAt: 0,
+      status: 'armed' as const,
+      items: allItems,
+      log: [],
+    };
+    for (const it of allItems) {
+      if (it.action === 'drop' || !it.fallbackMode || it.fallbackMode === 'none') continue;
+      const primary = resolveSection(it.target, it.ma_mon, data.sections);
+      out[it.key] = findFallbackCandidates(it, previewPlan, data.sections, registeredRaw, primary).length;
+    }
+    return out;
+  }, [allItems, data.sections, data.registered, data.catalogSource]);
 
   const openAt = fromLocalInput(openAtInput);
   const openAtInPast = Number.isFinite(openAt) && openAt <= now;
@@ -216,7 +287,20 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
           <div className="font-bold text-[13px]">Tạo kế hoạch mới</div>
 
           <div className="space-y-1">
-            <div className="font-semibold bs-muted">Thao tác sẽ thực hiện ({allItems.length})</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold bs-muted">Thao tác sẽ thực hiện ({allItems.length})</div>
+              <label className="flex items-center gap-1 text-[11px] bs-muted">
+                Mặc định dự phòng
+                <select
+                  value={defaultFallback}
+                  onChange={(e) => setDefaultFallback(e.target.value as ScheduledFallbackMode)}
+                  className="bs-input px-1 py-0.5 text-[11px]"
+                >
+                  <option value="auto">Tự chọn nhóm không trùng</option>
+                  <option value="none">Không dùng</option>
+                </select>
+              </label>
+            </div>
             {allItems.length === 0 ? (
               <div className="bs-muted italic">
                 Chưa có. Chỉnh TKB Live (chọn nhóm khác / thêm môn / bấm xóa môn) — thay đổi nháp sẽ hiện ở đây.
@@ -225,28 +309,73 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
               <ul className="space-y-1">
                 {allItems.map((it) => {
                   const isManual = manualItems.some((m) => m.key === it.key);
+                  const cfg = fallbackCfg[it.key];
+                  const mode = cfg?.mode ?? defaultFallback;
                   return (
-                    <li key={it.key} className="flex items-center justify-between gap-2 bs-surface-tertiary px-2 py-1 rounded">
-                      <span
-                        className={
-                          it.action === 'drop'
-                            ? 'text-red-600 font-medium'
-                            : it.action === 'swap'
-                              ? 'text-sky-600 font-medium'
-                              : 'text-emerald-600 font-medium'
-                        }
-                      >
-                        {itemLabel(it)}
-                        {isManual && <span className="bs-muted font-normal"> (thủ công)</span>}
-                      </span>
-                      {isManual && (
-                        <button
-                          type="button"
-                          onClick={() => setManualItems((prev) => prev.filter((m) => m.key !== it.key))}
-                          className="bs-muted hover:text-red-600 cursor-pointer"
+                    <li key={it.key} className="bs-surface-tertiary px-2 py-1 rounded space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={
+                            it.action === 'drop'
+                              ? 'text-red-600 font-medium'
+                              : it.action === 'swap'
+                                ? 'text-sky-600 font-medium'
+                                : 'text-emerald-600 font-medium'
+                          }
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          {itemLabel(it)}
+                          {isManual && <span className="bs-muted font-normal"> (thủ công)</span>}
+                        </span>
+                        {isManual && (
+                          <button
+                            type="button"
+                            onClick={() => setManualItems((prev) => prev.filter((m) => m.key !== it.key))}
+                            className="bs-muted hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {it.action !== 'drop' && (
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                          <span className="bs-muted">Dự phòng:</span>
+                          <select
+                            value={mode}
+                            onChange={(e) =>
+                              setFallbackCfg((prev) => ({
+                                ...prev,
+                                [it.key]: { mode: e.target.value as ScheduledFallbackMode, groups: prev[it.key]?.groups ?? '' },
+                              }))
+                            }
+                            className="bs-input px-1 py-0.5 text-[11px]"
+                          >
+                            <option value="auto">Tự chọn nhóm không trùng</option>
+                            <option value="list">Chỉ nhóm tôi nhập</option>
+                            <option value="none">Không dùng</option>
+                          </select>
+                          {mode !== 'none' && (
+                            <input
+                              value={cfg?.groups ?? ''}
+                              onChange={(e) =>
+                                setFallbackCfg((prev) => ({
+                                  ...prev,
+                                  [it.key]: { mode, groups: e.target.value },
+                                }))
+                              }
+                              placeholder={mode === 'auto' ? 'Nhóm ưu tiên (tuỳ chọn): 03, 05' : 'Nhóm dự phòng: 03, 05'}
+                              className="bs-input px-1.5 py-0.5 text-[11px] flex-1 min-w-[120px]"
+                            />
+                          )}
+                          {mode !== 'none' && (
+                            <span className="bs-muted">
+                              {data.catalogSource === 'registered_only'
+                                ? 'sẽ tìm lúc cổng mở'
+                                : fallbackPreview[it.key] !== undefined
+                                  ? `hiện có ${fallbackPreview[it.key]} nhóm phù hợp`
+                                  : ''}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </li>
                   );
@@ -358,7 +487,7 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
             />
             <span className="leading-relaxed">
               <strong>Tôi ủy quyền</strong> extension tự gửi các thao tác trên lên cổng daotaodaihoc.humg.edu.vn
-              vào giờ hẹn (kể cả <strong>hủy môn</strong>). Phiên đăng nhập sẽ được lưu cục bộ trên máy này cho tới khi
+              vào giờ hẹn (kể cả <strong>hủy môn</strong> và đăng ký <strong>nhóm dự phòng</strong> khác nhóm đã chọn khi nhóm chính hết chỗ). Phiên đăng nhập sẽ được lưu cục bộ trên máy này cho tới khi
               kế hoạch kết thúc / bị hủy. Trình duyệt phải đang mở &amp; máy không ngủ tại giờ hẹn.
             </span>
           </label>
@@ -415,6 +544,7 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
                       )}
                       <span>
                         {itemLabel(it)}
+                        <span className="text-violet-600">{fallbackSummary(it)}</span>
                         {it.message && <span className="bs-muted"> — {it.message}</span>}
                       </span>
                     </li>
@@ -482,7 +612,8 @@ export const ScheduledRegistrationPanel: React.FC<Props> = ({
           <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-px" />
           <span>
             10 phút trước giờ hẹn extension kiểm tra phiên đăng nhập và báo nếu cần đăng nhập lại. Từ giờ hẹn, extension
-            dò cổng mỗi 2–10 giây tới khi cổng mở rồi thực hiện: Hủy → Đổi nhóm → Thêm mới.
+            dò cổng mỗi 2–10 giây tới khi cổng mở rồi thực hiện: Hủy → Đổi nhóm → Thêm mới. Nhóm dự phòng chỉ được thử khi
+            nhóm chính hết chỗ / không tồn tại / bị cổng từ chối; nhóm tự chọn phải còn chỗ và không trùng TKB dự kiến.
           </span>
         </div>
       </div>

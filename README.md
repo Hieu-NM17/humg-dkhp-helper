@@ -4,7 +4,7 @@ Tiện ích mở rộng (Manifest V3) hỗ trợ sinh viên **Trường Đại h
 
 > **Nguyên tắc an toàn**: Tiện ích **không lưu mật khẩu**, chỉ mượn tạm phiên đăng nhập (`sessionStorage`) từ tab cổng đào tạo trong RAM trình duyệt (`chrome.storage.session`). Mọi quyết định **đăng ký / đổi nhóm / hủy học phần** đều chỉ là bản nháp cục bộ cho tới khi người dùng kiểm tra và xác nhận đồng ý.
 >
-> Riêng tính năng **Hẹn giờ tự đăng ký** (v1.2.0): khi bạn tick ủy quyền và lưu kế hoạch, token phiên đăng nhập được lưu cục bộ trong `chrome.storage.local` (chỉ trên máy của bạn) để service worker chạy được cả khi tab đã đóng, và **tự xóa** ngay khi kế hoạch kết thúc / bị hủy.
+> Riêng tính năng **Hẹn giờ tự đăng ký** (v1.2.0+): khi bạn tick ủy quyền và lưu kế hoạch, token phiên đăng nhập được lưu cục bộ trong `chrome.storage.local` (chỉ trên máy của bạn) để service worker chạy được cả khi tab đã đóng, và **tự xóa** ngay khi kế hoạch kết thúc / bị hủy.
 
 ---
 
@@ -52,6 +52,7 @@ Tiện ích mở rộng (Manifest V3) hỗ trợ sinh viên **Trường Đại h
     - Tới giờ hẹn, service worker nền tự dò cổng tới khi `trong_thoi_gian_dang_ky = true` rồi thực hiện theo thứ tự **Hủy → Đổi nhóm → Thêm mới**, tự thử lại khi lớp hết chỗ / lỗi mạng.
     - Nguồn danh sách lớp khi cổng đóng: (1) danh sách trực tiếp nếu cổng vẫn trả về; (2) **bộ nhớ đệm** do extension tự lưu ở lần cổng mở gần nhất; (3) tối thiểu là **các môn nhà trường đã đăng ký sẵn** (kèm lịch trên TKB) — vẫn hẹn hủy được và **thêm thủ công mã môn + số nhóm** để đổi/thêm (tra cứu lại lúc cổng mở).
     - 10 phút trước giờ hẹn tự kiểm tra phiên đăng nhập, báo thông báo nếu cần đăng nhập lại; token được tự làm mới (refresh token) và đồng bộ từ tab HUMG.
+    - **Nhóm dự phòng (v1.3.0)**: nếu nhóm chính hết chỗ / không tồn tại / bị cổng từ chối lúc cổng mở, extension thử ngay trong cùng lượt các nhóm bạn nhập (theo thứ tự ưu tiên), rồi (chế độ *Tự chọn*) các nhóm khác của môn **còn chỗ & không trùng TKB dự kiến** (các môn đang giữ + môn sắp thêm/đổi trong kế hoạch), ưu tiên nhóm còn nhiều chỗ nhất.
 
 ---
 
@@ -157,6 +158,10 @@ Sau khi build xong, thực hiện bước 2–6 ở **Cách 1** và trỏ tới 
 2. Khi cổng đóng, thanh cảnh báo vàng **“Cổng ĐKHP đang đóng”** hiện ra kèm nguồn dữ liệu đang dùng (đệm / chỉ môn đã ĐK). Chỉnh TKB Live như bình thường (đổi nhóm, thêm, bấm xóa môn).
 3. Bấm **Hẹn giờ đăng ký** (nút chính ở góc phải dưới, hoặc nút **Hẹn giờ (n)**):
    - Kiểm tra danh sách thao tác (lấy từ bản nháp). Nếu chưa thấy lớp mong muốn, nhập **Mã môn + Nhóm (+ Tổ)** theo TKB nhà trường công bố rồi bấm **Thêm**.
+   - **Nhóm dự phòng** cho từng môn thêm/đổi (mặc định *Tự chọn nhóm không trùng*, đổi được cho tất cả ở ô *Mặc định dự phòng*):
+     - *Tự chọn nhóm không trùng*: thử các nhóm bạn gõ ở ô **Nhóm ưu tiên** (ví dụ `03, 05` hoặc `07/2` = nhóm 07 tổ 2) trước, sau đó tự chọn nhóm còn chỗ không trùng lịch. Dòng *“hiện có N nhóm phù hợp”* là ước tính theo dữ liệu hiện tại; lựa chọn thật được tính lại lúc cổng mở.
+     - *Chỉ nhóm tôi nhập*: chỉ thử đúng các nhóm đã gõ (nên dùng nếu bạn muốn tránh nhóm ở cơ sở khác / giảng viên khác).
+     - *Không dùng*: chờ đúng nhóm chính (thử lại theo số lần đã chọn).
    - Chọn **Giờ mở cổng** theo thông báo của trường (nút nhanh **06:00 gần nhất**), thời gian **chờ tối đa** nếu cổng mở trễ và số lần thử lại mỗi môn.
    - Tick ô **Ủy quyền** rồi bấm **Lưu & hẹn giờ**.
 4. Có thể đóng tab Extension, nhưng **giữ trình duyệt mở và máy không ngủ (Sleep/Hibernate)** tại giờ hẹn. Nên để một tab `daotaodaihoc.humg.edu.vn` đã đăng nhập để token luôn được đồng bộ mới.
@@ -164,6 +169,7 @@ Sau khi build xong, thực hiện bước 2–6 ở **Cách 1** và trỏ tới 
 
 > [!NOTE]
 > Mỗi sinh viên chỉ có 1 kế hoạch hoạt động; lưu kế hoạch mới sẽ thay thế kế hoạch cũ. Thao tác **Hủy môn** chạy trước và không phụ thuộc việc các môn thêm/đổi có thành công hay không — cân nhắc kỹ trước khi hẹn hủy môn.
+> Nhóm dự phòng tự chọn chỉ xét **số chỗ còn lại** và **trùng thứ/tiết/ngày học**, không xét cơ sở học hay giảng viên. Nhóm có lịch không đọc được sẽ không được tự chọn.
 
 ---
 
@@ -180,7 +186,7 @@ Khảo sát trực tiếp trên cổng bằng Playwright (tài khoản sinh viê
 | Giới hạn tần suất ĐK | `gioi_han_dkmh_bat = false` lúc khảo sát; extension vẫn tự giãn cách theo cấu hình nếu trường bật. |
 | `is_choose` khi ĐK | Mã nguồn cổng cho thấy server đã **lưu xong** rồi mới hỏi “có giữ không” → v1.2.0 coi `is_choose + is_thanh_cong` là thành công (kèm cảnh báo). |
 
-Chạy thử (dry-run, **không gửi lệnh đăng ký**) bộ máy hẹn giờ trên dữ liệu thật: xác thực phiên OK, phân giải đúng `id_to_hoc` theo mã môn + nhóm, thứ tự Hủy → Đổi → Thêm đúng.
+Chạy thử (dry-run, **không gửi lệnh đăng ký**) bộ máy hẹn giờ trên dữ liệu thật: xác thực phiên OK, phân giải đúng `id_to_hoc` theo mã môn + nhóm, thứ tự Hủy → Đổi → Thêm đúng. Với nhóm dự phòng: đặt nhóm chính là một nhóm đã hết chỗ (130/130) → bộ máy loại đúng 2 nhóm trùng lịch, xếp 8 nhóm hợp lệ theo số chỗ và chọn nhóm còn nhiều chỗ nhất.
 
 ---
 

@@ -234,6 +234,8 @@ export interface ScheduledSectionRef {
 
 export type ScheduledItemStatus = 'pending' | 'success' | 'failed' | 'skipped';
 
+export type ScheduledFallbackMode = 'none' | 'auto' | 'list';
+
 export interface ScheduledPlanItem {
   key: string;
   action: ScheduledActionType;
@@ -245,6 +247,17 @@ export interface ScheduledPlanItem {
   target?: ScheduledSectionRef;
   /** Section currently registered (swap / drop) */
   previous?: ScheduledSectionRef;
+  /**
+   * Backup groups when the main target is full / missing / rejected at opening time:
+   * - 'none': only the main target
+   * - 'auto': explicit `fallbacks` first, then any other group of the subject that still has seats
+   *           and does not clash with the planned timetable
+   * - 'list': only the explicit `fallbacks` (priority order)
+   */
+  fallbackMode?: ScheduledFallbackMode;
+  fallbacks?: ScheduledSectionRef[];
+  /** Section actually registered (differs from `target` when a backup group was used) */
+  usedSection?: ScheduledSectionRef & { isFallback: boolean };
   status: ScheduledItemStatus;
   attempts: number;
   message?: string;
