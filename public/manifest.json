@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "HUMG ĐKHP Thông Minh — Live TKB",
+  "version": "1.1.0",
+  "description": "Mở tab riêng hỗ trợ đăng ký học phần trực quan với Thời khóa biểu Live, đổi khung giờ, lọc 2 nửa học kỳ và canh slot cho daotaodaihoc.humg.edu.vn",
+  "permissions": [
+    "storage",
+    "notifications",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://daotaodaihoc.humg.edu.vn/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Mở tab HUMG ĐKHP Thông Minh",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://daotaodaihoc.humg.edu.vn/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

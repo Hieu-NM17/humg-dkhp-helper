@@ -1,0 +1,30 @@
+{
+  "name": "humg-dkhp-helper",
+  "version": "1.0.0",
+  "description": "Chrome/Edge Extension hỗ trợ đăng ký học phần trực quan với Thời khóa biểu Live cho sinh viên HUMG (daotaodaihoc.humg.edu.vn)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config vite.demo.config.ts",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/chrome": "^0.0.324",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.4",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
