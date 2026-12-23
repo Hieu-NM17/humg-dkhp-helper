@@ -7,6 +7,7 @@ import {
   CalendarRange,
   Clock,
   Layers,
+  MapPin,
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
@@ -501,8 +502,8 @@ export const LiveTimetable: React.FC<LiveTimetableProps> = ({
                           left: `calc(${leftPct}% + 2px)`,
                           width: `calc(${widthPct}% - 4px)`,
                         }}
-                        title={`${block.section.ten_mon} (${block.section.ma_mon} - Nhóm ${block.section.nhom_to})\nTiết ${block.session.startPeriod}–${block.session.endPeriod}${block.session.room ? ` · P.${block.session.room}` : ''}\n${block.session.lecturer ? `GV: ${block.session.lecturer}\n` : ''}${block.session.weeksText ? `Đợt học: ${block.session.weeksText}\n` : ''}Còn lại: ${block.section.sl_cl}/${block.section.sl_cp}`}
-                        className={`absolute rounded-lg p-1.5 overflow-hidden transition-all flex flex-col justify-between ${cardClasses}`}
+                        title={`${block.section.ten_mon} (${block.section.ma_mon} - Nhóm ${block.section.nhom_to})\nTiết ${block.session.startPeriod}–${block.session.endPeriod}${block.session.room ? ` · P.${block.session.room}` : ''}${block.session.campus ? ` · ${block.session.campus}` : ''}\n${block.session.lecturer ? `GV: ${block.session.lecturer}\n` : ''}${block.session.weeksText ? `Đợt học: ${block.session.weeksText}\n` : ''}Còn lại: ${block.section.sl_cl}/${block.section.sl_cp}`}
+                        className={`absolute rounded-lg px-1.5 py-1 overflow-hidden transition-all flex flex-col justify-between ${cardClasses}`}
                       >
                         <div className="min-w-0">
                           {/* Top Tag Row */}
@@ -534,6 +535,14 @@ export const LiveTimetable: React.FC<LiveTimetableProps> = ({
                               <span className="shrink-0 text-[9px] font-bold px-1 rounded bg-amber-500 text-white">
                                 Trùng!
                               </span>
+                            ) : block.session.periodCount < 2 && block.session.campus ? (
+                              <span
+                                className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1 rounded bs-badge-neutral"
+                                title={`Cơ sở học: ${block.session.campus}`}
+                              >
+                                <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                {block.session.campus}
+                              </span>
                             ) : null}
                           </div>
 
@@ -552,6 +561,24 @@ export const LiveTimetable: React.FC<LiveTimetableProps> = ({
                               <span className="truncate">{block.session.lecturer}</span>
                             </div>
                           )}
+
+                          {/* Campus & Room Row */}
+                          {block.session.periodCount >= 2 && (block.session.campus || block.session.room) && (
+                            <div
+                              className="text-[10px] opacity-90 mt-0.5 flex items-center gap-1 min-w-0"
+                              title={`${block.session.campus ? `Cơ sở: ${block.session.campus}` : ''}${block.session.campus && block.session.room ? ' · ' : ''}${block.session.room ? `Phòng: ${block.session.room}` : ''}`}
+                            >
+                              {block.session.campus && (
+                                <span className="shrink-0 inline-flex items-center gap-0.5 text-[9px] font-bold px-1 rounded bs-badge-neutral">
+                                  <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                  {block.session.campus}
+                                </span>
+                              )}
+                              {block.session.room && (
+                                <span className="truncate font-medium">P.{block.session.room}</span>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {/* Bottom Metadata */}
@@ -568,9 +595,11 @@ export const LiveTimetable: React.FC<LiveTimetableProps> = ({
                                   Nửa sau
                                 </span>
                               )}
-                              <span className="truncate">
-                                {block.session.room ? `P.${block.session.room}` : `T${block.session.startPeriod}-${block.session.endPeriod}`}
-                              </span>
+                              {!block.session.room && !block.session.campus && (
+                                <span className="truncate">
+                                  T{block.session.startPeriod}-{block.session.endPeriod}
+                                </span>
+                              )}
                             </span>
                             {!isGhost && !isHover && (
                               <span className="shrink-0 font-semibold">

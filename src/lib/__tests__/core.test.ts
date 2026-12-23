@@ -116,6 +116,42 @@ describe('TKB HTML parser', () => {
     expect(sectionsConflict(a, b)).toBe(true);
     expect(sectionsConflict(a, c)).toBe(false);
   });
+
+  it('parses real HUMG Ph room and CS/Cơ sở campus formats accurately', () => {
+    const html =
+      'Thứ 4,tiết 8->9,Ph HNAA303,CS 1,GV Nguyễn Thị Lan Hương,24/02/27 đến 02/06/27<hr>Thứ 3,tiết 6->7,Ph HNBG506,CS 2,GV Nguyễn Thùy Dương,05/01/27 đến 26/01/27<hr>Thứ 3,tiết 6->7,Ph HNBG506,CS 2,GV Nguyễn Thùy Dương,23/02/27 đến 16/03/27<hr>Thứ 4,tiết 1->2,Ph HNA1-103,Cơ sở 4,GV Nguyễn Thùy Linh,24/02/27 đến 10/03/27';
+    const { sessions, unparsedLines } = parseTkbHtml(html);
+    expect(unparsedLines).toHaveLength(0);
+    expect(sessions).toHaveLength(3);
+    expect(sessions[0]).toMatchObject({
+      dayOfWeek: 4,
+      startPeriod: 8,
+      endPeriod: 9,
+      room: 'HNAA303',
+      campus: 'CS 1',
+      lecturer: 'Nguyễn Thị Lan Hương',
+    });
+    expect(sessions[1]).toMatchObject({
+      dayOfWeek: 3,
+      startPeriod: 6,
+      endPeriod: 7,
+      room: 'HNBG506',
+      campus: 'CS 2',
+      lecturer: 'Nguyễn Thùy Dương',
+    });
+    expect(sessions[2]).toMatchObject({
+      dayOfWeek: 4,
+      startPeriod: 1,
+      endPeriod: 2,
+      room: 'HNA1-103',
+      campus: 'CS 4',
+    });
+
+    // Does not falsely match CSDL or words starting with cs
+    const noCs = parseTkbHtml('Thứ 2, tiết 1->3, phòng CSDL1, GV Nguyễn Văn A').sessions;
+    expect(noCs[0].campus).toBe('');
+    expect(noCs[0].room).toBe('CSDL1');
+  });
 });
 
 describe('Draft diff & timetable engine', () => {

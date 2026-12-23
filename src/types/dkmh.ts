@@ -74,6 +74,7 @@ export interface ParsedSession {
   endPeriod: number;
   periodCount: number;
   room: string;
+  campus: string;
   lecturer: string;
   weeksText: string;
   dateRanges: DateRange[];

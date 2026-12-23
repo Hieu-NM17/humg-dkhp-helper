@@ -240,7 +240,7 @@ export const CourseSidebar: React.FC<CourseSidebarProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tìm mã môn, tên môn, giảng viên, phòng, thứ..."
+            placeholder="Tìm mã môn, tên môn, giảng viên, phòng, cơ sở, thứ..."
             className="bs-input w-full pl-9 pr-8 py-2 text-sm transition"
           />
           {query && (
@@ -499,6 +499,11 @@ export const CourseSidebar: React.FC<CourseSidebarProps> = ({
                                     Tiết {s.startPeriod}–{s.endPeriod}
                                   </span>
                                   {s.room && <span>· P.{s.room}</span>}
+                                  {s.campus && (
+                                    <span className="bs-badge-neutral text-[10px] font-semibold px-1 rounded">
+                                      {s.campus}
+                                    </span>
+                                  )}
                                   {s.lecturer && <span className="truncate max-w-[150px]">· {s.lecturer}</span>}
                                 </div>
                               ))

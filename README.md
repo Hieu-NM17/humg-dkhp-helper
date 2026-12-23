@@ -19,7 +19,7 @@ Tiện ích mở rộng (Manifest V3) hỗ trợ sinh viên **Trường Đại h
    - **Tiết 1 bắt đầu 06:45**, mỗi tiết 50 phút học + 10 phút nghỉ giữa tiết:
      - Buổi sáng: `Tiết 1 (06:45–07:35)` → `Tiết 5 (10:45–11:35)`
      - Buổi chiều & tối: `Tiết 6 (12:30–13:20)` → `Tiết 13 (19:30–20:20)`
-   - Hiển thị trực tiếp **tên học phần, mã môn, nhóm lớp, phòng học và tên Giảng viên** ngay trên ô TKB.
+   - Hiển thị trực tiếp **tên học phần, mã môn, nhóm lớp, cơ sở học (`CS 1`, `CS 2`, `CS 4`...), phòng học và tên Giảng viên** ngay trên ô TKB.
    - Phân biệt màu rõ ràng: **Đã ĐK** (xanh lá), **Ướm thử / Đổi lịch** (xanh dương nét đứt), **Hết slot** (đỏ cảnh báo), **Gợi ý khung giờ khác** (tím nét đứt), **Trùng tiết** (vàng cảnh báo).
    - Có nút **Ẩn / Hiện DS học phần** để mở rộng TKB 100% chiều ngang.
 4. **Chuyển nhanh 2 nửa học kỳ (đầu kỳ / cuối kỳ)**:
@@ -29,7 +29,7 @@ Tiện ích mở rộng (Manifest V3) hỗ trợ sinh viên **Trường Đại h
 5. **Gợi ý & đổi khung giờ trực tiếp trên TKB**:
    - Bấm vào bất kỳ môn nào trên lưới TKB (kể cả môn đã đăng ký hay đang ướm thử) để hiện toàn bộ các khung giờ thay thế dạng nét đứt màu tím và bấm đổi tức thì.
 6. **Tìm kiếm & ướm thử học phần thuận tiện**:
-   - Nhóm các lớp theo từng môn học, tìm tức thì **không dấu** theo mã môn, tên môn, giảng viên, phòng học, thứ.
+   - Nhóm các lớp theo từng môn học, tìm tức thì **không dấu** theo mã môn, tên môn, giảng viên, phòng học, cơ sở học (`CS 1`, `cơ sở 2`...), thứ.
    - Bộ lọc nhanh: **Không trùng lịch**, **Còn slot**, **Theo thứ (T2–CN)**, **Theo phạm vi (Lớp SV / CTĐT / Học lại)**.
    - Di chuột để xem trước bóng học phần trên TKB trước khi bấm **Ướm thử**.
 7. **Cảnh báo đỏ hết slot & Canh slot tự động (Phương án C)**:

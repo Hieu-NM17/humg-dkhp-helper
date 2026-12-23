@@ -154,16 +154,29 @@ function parsePeriodRange(line: string): { start: number; end: number } | null {
 
 function parseRoom(line: string): string {
   const m = line.match(
-    /(?:^|[\s,;|(])(?:ph[oò]ng(?:\s+h[oọ]c)?|p\.|room)\s*:?\s*([^,;|\n]+)/i
+    /(?:^|[\s,;|(])(?:ph[oò]ng(?:\s+h[oọ]c)?|ph\.?(?=\s|:)|p\.|room)\s*:?\s*([^,;|\n]+)/i
   );
   if (!m) return '';
-  let room = m[1]
-    .replace(/\b(?:gi[aả]ng\s*vi[eê]n|gv|tu[aầ]n|t[uừ]\s*ng[aà]y|ng[aà]y|\d{1,2}\/\d{1,2}).*$/i, '')
+  const room = m[1]
+    .replace(/\b(?:c[oơ]\s*s[oở]|cs\.?(?:\s*:|\s+|\d)|gi[aả]ng\s*vi[eê]n|gv|tu[aầ]n|t[uừ]\s*ng[aà]y|ng[aà]y|\d{1,2}\/\d{1,2}).*$/i, '')
     .replace(/^[\s.:;\-]+|[\s.:;\-]+$/g, '')
     .trim();
   // Reject punctuation-only or placeholder strings
   if (!room || /^[\s._\-/]+$/.test(room)) return '';
   return room;
+}
+
+function parseCampus(line: string): string {
+  const m = line.match(
+    /(?:^|[\s,;|(])(?:c[oơ]\s*s[oở]\s*:?\s*|cs\.?\s*:\s*|cs\.?\s+|cs(?=\d))([^,;|\n]+)/i
+  );
+  if (!m) return '';
+  const cleaned = m[1]
+    .replace(/\b(?:ph[oò]ng|ph\.?(?=\s|:)|p\.|room|gi[aả]ng\s*vi[eê]n|cbgd|gv\.?|tu[aầ]n|t[uừ]\s*ng[aà]y|ng[aà]y|\d{1,2}[\/.\-]\d{1,2}).*$/i, '')
+    .replace(/^[\s.:;\-]+|[\s.:;\-]+$/g, '')
+    .trim();
+  if (!cleaned || /^[\s._\-/]+$/.test(cleaned)) return '';
+  return `CS ${cleaned}`;
 }
 
 function parseLecturer(line: string): string {
@@ -172,7 +185,7 @@ function parseLecturer(line: string): string {
   );
   if (!m) return '';
   const cleaned = m[1]
-    .replace(/\b(?:ph[oò]ng|p\.|room|tu[aầ]n|t[uừ]\s*ng[aà]y|ng[aà]y|\d{1,2}[\/.\-]\d{1,2}).*$/i, '')
+    .replace(/\b(?:ph[oò]ng|ph\.?(?=\s|:)|p\.|room|c[oơ]\s*s[oở]|cs\.?(?:\s*:|\s+|\d)|tu[aầ]n|t[uừ]\s*ng[aà]y|ng[aà]y|\d{1,2}[\/.\-]\d{1,2}).*$/i, '')
     .replace(/^[\s.:;\-]+|[\s.:;\-]+$/g, '')
     .trim();
   if (!cleaned || /^[\s._\-/]+$/.test(cleaned)) return '';
@@ -316,6 +329,7 @@ export function parseTkbHtml(tkbHtml?: string): {
     if (dayOfWeek !== null && periods !== null) {
       const slotKey = `${dayOfWeek}-${periods.start}-${periods.end}`;
       const room = parseRoom(line);
+      const campus = parseCampus(line);
       const lecturer = parseLecturer(line);
       const weeksText = parseWeeks(line);
       const dateRanges = parseDateRanges(line);
@@ -324,6 +338,7 @@ export function parseTkbHtml(tkbHtml?: string): {
 
       if (existing) {
         existing.room = mergeUniqueField(existing.room, room);
+        existing.campus = mergeUniqueField(existing.campus, campus);
         existing.lecturer = mergeUniqueField(existing.lecturer, lecturer);
         existing.weeksText = mergeUniqueField(existing.weeksText, weeksText, '; ');
         existing.dateRanges = mergeDateRanges(existing.dateRanges, dateRanges);
@@ -339,6 +354,7 @@ export function parseTkbHtml(tkbHtml?: string): {
           endPeriod: periods.end,
           periodCount: periods.end - periods.start + 1,
           room,
+          campus,
           lecturer,
           weeksText,
           dateRanges,

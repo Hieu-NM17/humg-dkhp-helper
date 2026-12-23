@@ -422,6 +422,8 @@ async function fetchRegisteredFromTimetable(): Promise<RawKqDkmh[]> {
         tbd?: number;
         so_tiet?: number;
         phong?: string;
+        ma_co_so?: string;
+        co_so?: string;
         gv?: string;
       })[];
     };
@@ -436,9 +438,11 @@ async function fetchRegisteredFromTimetable(): Promise<RawKqDkmh[]> {
     const thu = Number(r.thu) || 0;
     const tbd = Number(r.tbd) || 0;
     const soTiet = Number(r.so_tiet) || 0;
+    const coSo = (r.co_so || r.ma_co_so || '').trim();
+    const csPart = coSo ? `,CS ${coSo.replace(/^CS\s*/i, '')}` : '';
     const line =
       thu && tbd && soTiet
-        ? `${thu === 8 ? 'Chủ nhật' : `Thứ ${thu}`},tiết ${tbd}->${tbd + soTiet - 1},Ph ${r.phong || ''},GV ${r.gv || ''},${r.tkb || ''}`
+        ? `${thu === 8 ? 'Chủ nhật' : `Thứ ${thu}`},tiết ${tbd}->${tbd + soTiet - 1},Ph ${r.phong || ''}${csPart},GV ${r.gv || ''},${r.tkb || ''}`
         : r.tkb || '';
     const entry = byId.get(r.id_to_hoc) || { base: r, lines: [] };
     if (line && !entry.lines.includes(line)) entry.lines.push(line);
